@@ -31,7 +31,7 @@ M1 is in PR #17 (`feat/rag-core` → master). M2 builds on top of it on `feat/ra
 | [x] | NRAG-15 | `rag-embed-openai`, `rag-embed-local` (transformers.js), Ollama embedding adapter in core. Mocked tests only. | §4, §5, §6.3 |
 | [x] | NRAG-14 | `rag-extract-office` (DOCX, XLSX, PPTX) + zip-bomb/size/timeout limits. | §5, §8.1 |
 | [x] | NRAG-13 | `rag-extract-pdf` (reading order, tables, OCR-needed flags, artifact + TOC cleaners). | §5, §8.1 |
-| [ ] | NRAG-16 | `rag-store-pgvector` (hybrid via Postgres full-text + RRF, in-query filters, `(tenantId, chunkId)` key). | §10.1 |
+| [x] | NRAG-16 | `rag-store-pgvector` (hybrid via Postgres full-text + RRF, in-query filters, `(tenantId, chunkId)` key). | §10.1 |
 | [ ] | NRAG-17 | `packages/rag-eval` (private, never published): small fixture corpus we write ourselves (NRAG-04-lite: ~10 docs across MD/TXT/PDF/DOCX/XLSX/PPTX + ~20 golden queries), naive baseline (NRAG-05: fixed 512-char chunks, vector-only top-5), harness reporting recall@5, MRR, tokens/query with a deterministic fake embedder by default; measure file-store load time/memory at 1k/10k/50k chunks and put the numbers in the rag-core README. No CI workflow changes. | §11.2, §14 M0 |
 | [ ] | NRAG-18 | Release v0.1.0 — **human only**. | §14 |
 
@@ -115,6 +115,16 @@ No item is blocked. Decisions made unattended that you may want to overrule:
 - **Extractor isolation (run M2-4, product decision):** extractor timeouts can't stop CPU-bound pdf.js/mammoth/exceljs work
   in-process. For untrusted uploads, should extraction run in a worker thread/child process with a memory cap (e.g. a
   `runIsolated` option or a server-side concern)? Not blocking v0.1 code; affects the server design.
+
+- **pgvector adapter decisions (NRAG-16, 2026-12-18):** (1) keyword search matches *any* normalised query term
+  (OR of lexemes, `ts_rank` norm 32) instead of `websearch_to_tsquery`, which ANDs every word and returned nothing for
+  natural-language questions; same semantics as the core store. (2) Hybrid score = RRF normalised so rank 1 in both
+  lists = 1.0, so `minScore` stays meaningful (raw RRF is ~0.016). (3) Default text-search config `simple` (no stemming,
+  language-neutral); `english` is an option, fixed per collection. (4) Table name = prefix + hash of the collection name,
+  mapped in a `<prefix>collections` registry. (5) `findByContentHash` is still not tenant-scoped (as in core).
+  (6) Factory is `createPgVectorStore` (spec §6.5 sketch says `pgVectorStore`), matching the other M2 packages.
+  (7) No CI integration job: CLAUDE.md forbids workflow changes here; spec §14 "integration job green" needs a human
+  to add one (the suite runs locally with `RAG_PG_URL`).
 
 ## Review summary (run 3, Opus 5.5)
 
@@ -217,3 +227,8 @@ Plus a test-only guard that pdf.js is opened with `isEvalSupported: false` (CVE-
   bypass for DOCX/XLSX 21100a2, PDF RangeError on dense pages, rag-embed-local `cache_dir`, file store 0600, abort-listener
   leak in both extractors) plus a CVE-2024-4367 guard test. 217 tests, 100% line coverage, build + lint green. NRAG-16
   left for run 5. See "M2 review (run 4)".
+- 2026-12-18, Opus 5.5 (run 5, interactive): NRAG-16 done (daa3e06). Baseline green (217 tests). New private
+  `rag-store-pgvector` (pg 8.23.1 MIT; deps pg-* / postgres-* MIT, pg-int8 + split2 ISC). 62 unit tests with a fake pool
+  (100% lines) + 8 integration tests gated on `RAG_PG_URL`, **run green against a throwaway local Postgres 18.6 +
+  pgvector 0.8.6** (temp cluster, removed afterwards). The real-DB run caught the AND-semantics keyword bug, fixed
+  before commit. 279 tests pass, 8 skipped without `RAG_PG_URL`. Decisions under "Blocked / questions".
