@@ -1,4 +1,4 @@
-import { Unleash, startUnleash } from 'unleash-client';
+import { initialize, Unleash, UnleashConfig } from 'unleash-client';
 import {
   IFeatureFlagService,
   UnleashOptions,
@@ -6,6 +6,27 @@ import {
 } from '../types';
 
 const PLACEHOLDER_SUBSCRIPTION = 'Basic';
+
+/** First fetch per SDK client; `initialize` returns the same client for the same options. */
+const firstFetches = new WeakMap<Unleash, Promise<void>>();
+
+/**
+ * Resolves with the client once its first fetch has finished, whether or not
+ * it succeeded. The SDK keeps polling after a failure, so the client starts
+ * returning real values once Unleash is reachable. `startUnleash` is not used
+ * because it rejects on the first error, and never settles if the server only
+ * returns retryable statuses such as 503.
+ */
+async function connect(config: UnleashConfig): Promise<Unleash> {
+  const client = initialize(config);
+  let firstFetch = firstFetches.get(client);
+  if (!firstFetch) {
+    firstFetch = client.start().catch(() => undefined);
+    firstFetches.set(client, firstFetch);
+  }
+  await firstFetch;
+  return client;
+}
 
 /**
  * `isFeatureEnabled` is the only method on the shared IFeatureFlagService
@@ -29,7 +50,7 @@ export class UnleashFeatureFlagService implements IFeatureFlagService {
       throw new Error('Unleash feature flag service requires "apiToken"');
     }
 
-    this.ready = startUnleash({
+    this.ready = connect({
       appName: options.appName,
       url: options.unleashApi,
       // No "Bearer " prefix — Unleash's own auth convention, deliberately
